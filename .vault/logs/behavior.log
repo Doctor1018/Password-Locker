@@ -1,0 +1,17 @@
+{"timestamp": "2026-01-14T14:43:54.108810", "event_type": "RAPID_ATTEMPTS", "details": {"time_diff_seconds": 0.0, "threshold": 5}}
+{"timestamp": "2026-01-14T14:43:54.109896", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 30, "risk_level": "MEDIUM", "flags": ["Rapid login attempts detected"], "timestamp": "2026-01-14T14:43:54.108810"}}
+{"timestamp": "2026-01-14T14:43:54.110903", "event_type": "RAPID_ATTEMPTS", "details": {"time_diff_seconds": 0.0, "threshold": 5}}
+{"timestamp": "2026-01-14T14:43:54.111407", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 30, "risk_level": "MEDIUM", "flags": ["Rapid login attempts detected"], "timestamp": "2026-01-14T14:43:54.110903"}}
+{"timestamp": "2026-01-14T15:08:04.507271", "event_type": "RAPID_ATTEMPTS", "details": {"time_diff_seconds": 0.0, "threshold": 5}}
+{"timestamp": "2026-01-14T15:08:04.509237", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 30, "risk_level": "MEDIUM", "flags": ["Rapid login attempts detected"], "timestamp": "2026-01-14T15:08:04.507271"}}
+{"timestamp": "2026-01-14T15:08:06.234735", "event_type": "RAPID_ATTEMPTS", "details": {"time_diff_seconds": 0.0, "threshold": 5}}
+{"timestamp": "2026-01-14T15:08:06.234735", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 30, "risk_level": "MEDIUM", "flags": ["Rapid login attempts detected"], "timestamp": "2026-01-14T15:08:06.225708"}}
+{"timestamp": "2026-01-14T15:08:25.052711", "event_type": "RAPID_ATTEMPTS", "details": {"time_diff_seconds": 0.0, "threshold": 5}}
+{"timestamp": "2026-01-14T15:08:25.053712", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 30, "risk_level": "MEDIUM", "flags": ["Rapid login attempts detected"], "timestamp": "2026-01-14T15:08:25.052711"}}
+{"timestamp": "2026-01-14T15:08:26.358424", "event_type": "RAPID_ATTEMPTS", "details": {"time_diff_seconds": 0.0, "threshold": 5}}
+{"timestamp": "2026-01-14T15:08:26.359526", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 30, "risk_level": "MEDIUM", "flags": ["Rapid login attempts detected"], "timestamp": "2026-01-14T15:08:26.348724"}}
+{"timestamp": "2026-01-15T18:34:22.614884", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 0, "risk_level": "LOW", "flags": [], "timestamp": "2026-01-15T18:34:22.614884"}}
+{"timestamp": "2026-01-15T18:40:19.574112", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 0, "risk_level": "LOW", "flags": [], "timestamp": "2026-01-15T18:40:19.559952"}}
+{"timestamp": "2026-01-15T18:40:54.877487", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 0, "risk_level": "LOW", "flags": [], "timestamp": "2026-01-15T18:40:54.875480"}}
+{"timestamp": "2026-01-15T18:46:34.933715", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 0, "risk_level": "LOW", "flags": [], "timestamp": "2026-01-15T18:46:34.916832"}}
+{"timestamp": "2026-01-15T18:46:42.732369", "event_type": "PATTERN_ANALYSIS", "details": {"risk_score": 0, "risk_level": "LOW", "flags": [], "timestamp": "2026-01-15T18:46:42.726951"}}

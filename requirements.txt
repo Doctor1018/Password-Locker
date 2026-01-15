@@ -1,0 +1,10 @@
+# Secure USB Pendrive Application - Dependencies
+
+# Cryptography library for AES encryption and PBKDF2
+cryptography>=41.0.0
+
+# PyInstaller for creating standalone executable
+pyinstaller>=6.0.0
+
+# tkinter - comes with Python, used for GUI
+# No additional installation needed for tkinter
