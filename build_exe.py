@@ -10,9 +10,9 @@ script_dir = Path(__file__).parent
 
 # PyInstaller arguments
 args = [
-    'main.py',                          # Entry point
+    'gui_pendrive.py',                  # Entry point (corrected)
     '--name=SecureVault',               # Executable name
-    '--onefile',                        # Single executable file
+    '--onefile',                        # Single executable file (PORTABLE!)
     '--windowed',                       # No console window (GUI app)
     '--icon=NONE',                      # No custom icon (can add later)
     '--clean',                          # Clean cache
@@ -29,7 +29,8 @@ args = [
     '--hidden-import=crypto',
     '--hidden-import=file_manager',
     '--hidden-import=behavior',
-    '--hidden-import=gui',
+    '--hidden-import=pendrive_protector',
+    '--hidden-import=virtual_browser',
 ]
 
 if __name__ == '__main__':

@@ -144,6 +144,13 @@ class CryptoManager:
             with open(dest_vault_path, 'wb') as f:
                 f.write(iv)  # Write IV first
                 f.write(ciphertext)  # Then encrypted data
+                f.flush()  # Ensure data is written to OS buffer
+                try:
+                    os.fsync(f.fileno())  # Force OS to write buffer to disk
+                except (OSError, AttributeError) as e:
+                    # fsync might fail on some file systems (network drives, FAT32)
+                    print(f"Warning: fsync failed (non-critical): {e}")
+                    pass
             
             print(f"Encrypted: {source_path.name} -> {dest_vault_path}")
             
@@ -206,6 +213,13 @@ class CryptoManager:
             # Write decrypted data to temp file
             with open(dest_temp_path, 'wb') as f:
                 f.write(plaintext)
+                f.flush()  # Ensure data is written to OS buffer
+                try:
+                    os.fsync(f.fileno())  # Force OS to write buffer to disk
+                except (OSError, AttributeError) as e:
+                    # fsync might fail on some file systems (network drives, FAT32)
+                    print(f"Warning: fsync failed (non-critical): {e}")
+                    pass
             
             print(f"Decrypted: {vault_path.name} -> {dest_temp_path}")
             return True

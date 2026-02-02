@@ -1,0 +1,85 @@
+# =====================
+# Python
+# =====================
+*.py[cod]
+__pycache__/
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.dist-info/
+
+# =====================
+# Virtual Environment
+# =====================
+venv/
+env/
+ENV/
+virtualenv/
+.venv/
+
+# =====================
+# IDE / OS
+# =====================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# =====================
+# PyInstaller
+# =====================
+*.manifest
+*.spec
+
+# =====================
+# Logs & Temp
+# =====================
+*.log
+logs/
+*.tmp
+*.temp
+
+# =====================
+# Environment variables
+# =====================
+.env
+.env.local
+
+# =====================
+# Vault & Security (CRITICAL)
+# =====================
+.vault/
+temp/
+*.enc
+*.key
+*.pem
+qr_token.enc
+qr_code.png
+test_qr.png
+
+# =====================
+# Databases
+# =====================
+*.db
+*.sqlite
+*.sqlite3
+
+# =====================
+# Testing
+# =====================
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+test_*.py
+
+# =====================
+# Backups
+# =====================
+*.bak
+*.backup

@@ -248,6 +248,215 @@ class AuthManager:
         except Exception as e:
             print(f"Error counting failed attempts: {e}")
             return 0
+    
+    # ========== VMK (Vault Master Key) Methods for QR Authentication ==========
+    
+    def setup_vmk_with_password(self, password, crypto_manager):
+        """
+        Initial setup: Create VMK and encrypt with password + QR token.
+        
+        Args:
+            password: User's password
+            crypto_manager: CryptoManager instance
+        
+        Returns:
+            tuple: (VMK, qr_data) or (None, None) if failed
+        """
+        import secrets
+        import uuid
+        
+        try:
+            # 1. Generate Vault Master Key (random!)
+            VMK = secrets.token_bytes(32)
+            
+            # 2. Derive key from password
+            salt = crypto_manager.generate_salt()
+            crypto_manager.save_salt(salt)
+            key_from_password = crypto_manager.derive_key(password, salt)
+            
+            # 3. Encrypt VMK with password
+            vmk_encrypted_by_password = crypto_manager.encrypt_data(VMK, key_from_password)
+            
+            # 4. Generate QR token
+            token_id = str(uuid.uuid4())
+            token_secret = secrets.token_bytes(32)
+            
+            # 5. Encrypt VMK with token secret
+            vmk_encrypted_by_token = crypto_manager.encrypt_data(VMK, token_secret)
+            
+            # 6. Save master config
+            vault_id = str(uuid.uuid4())
+            master_config = {
+                "vmk_encrypted_by_password": vmk_encrypted_by_password.hex(),
+                "vmk_encrypted_by_token": vmk_encrypted_by_token.hex(),
+                "vault_id": vault_id,
+                "version": 1,
+                "created": datetime.now().isoformat()
+            }
+            
+            master_file = self.config_path / "master.json"
+            with open(master_file, 'w') as f:
+                json.dump(master_config, f, indent=2)
+            
+            # 7. Create QR data (public part with secret!)
+            qr_data = {
+                "vault_id": vault_id,
+                "token_id": token_id,
+                "token_secret": token_secret.hex(),
+                "version": 1
+            }
+            
+            self.log_access("VMK_CREATED", success=True)
+            return VMK, qr_data
+            
+        except Exception as e:
+            print(f"Error setting up VMK: {e}")
+            return None, None
+    
+    def unlock_with_password(self, password, crypto_manager):
+        """
+        Unlock VMK using password.
+        
+        Args:
+            password: User's password
+            crypto_manager: CryptoManager instance
+        
+        Returns:
+            bytes: VMK if successful, None otherwise
+        """
+        try:
+            # Load master config
+            master_file = self.config_path / "master.json"
+            if not master_file.exists():
+                return None
+            
+            with open(master_file, 'r') as f:
+                master_config = json.load(f)
+            
+            # Derive key from password
+            key_from_password = crypto_manager.derive_key(password)
+            
+            # Decrypt VMK
+            vmk_encrypted = bytes.fromhex(master_config["vmk_encrypted_by_password"])
+            VMK = crypto_manager.decrypt_data(vmk_encrypted, key_from_password)
+            
+            if VMK:
+                self.log_access("VMK_UNLOCK_PASSWORD", success=True)
+                return VMK
+            else:
+                self.log_access("VMK_UNLOCK_PASSWORD", success=False)
+                return None
+                
+        except Exception as e:
+            print(f"Error unlocking with password: {e}")
+            self.log_access("VMK_UNLOCK_PASSWORD", success=False, details=str(e))
+            return None
+    
+    def unlock_with_qr(self, qr_data, crypto_manager):
+        """
+        Unlock VMK using QR token (NO PASSWORD NEEDED!).
+        
+        Args:
+            qr_data: Scanned QR data dict
+            crypto_manager: CryptoManager instance
+        
+        Returns:
+            bytes: VMK if successful, None otherwise
+        """
+        try:
+            # Load master config
+            master_file = self.config_path / "master.json"
+            if not master_file.exists():
+                return None
+                
+            with open(master_file, 'r') as f:
+                master_config = json.load(f)
+            
+            # Verify vault_id
+            if qr_data["vault_id"] != master_config["vault_id"]:
+                self.log_access("VMK_UNLOCK_QR", success=False, details="Wrong vault")
+                return None
+            
+            # Decrypt VMK using token_secret from QR
+            token_secret = bytes.fromhex(qr_data["token_secret"])
+            vmk_encrypted = bytes.fromhex(master_config["vmk_encrypted_by_token"])
+            VMK = crypto_manager.decrypt_data(vmk_encrypted, token_secret)
+            
+            if VMK:
+                self.log_access("VMK_UNLOCK_QR", success=True)
+                return VMK
+            else:
+                self.log_access("VMK_UNLOCK_QR", success=False)
+                return None
+                
+        except Exception as e:
+            print(f"Error unlocking with QR: {e}")
+            self.log_access("VMK_UNLOCK_QR", success=False, details=str(e))
+            return None
+    
+    def regenerate_qr_token(self, password, crypto_manager):
+        """
+        Regenerate QR token (requires password to unlock VMK first).
+        Revokes old QR token and creates new one.
+        
+        Args:
+            password: User's password
+            crypto_manager: CryptoManager instance
+        
+        Returns:
+            dict: New QR data, or None if failed
+        """
+        import secrets
+        import uuid
+        
+        try:
+            # 1. Unlock VMK with password
+            VMK = self.unlock_with_password(password, crypto_manager)
+            if not VMK:
+                return None
+            
+            # 2. Generate new token
+            token_id = str(uuid.uuid4())
+            token_secret = secrets.token_bytes(32)
+            
+            # 3. Encrypt VMK with new token secret
+            vmk_encrypted_by_token = crypto_manager.encrypt_data(VMK, token_secret)
+            
+            # 4. Update master config
+            master_file = self.config_path / "master.json"
+            with open(master_file, 'r') as f:
+                master_config = json.load(f)
+            
+            master_config["vmk_encrypted_by_token"] = vmk_encrypted_by_token.hex()
+            
+            with open(master_file, 'w') as f:
+                json.dump(master_config, f, indent=2)
+            
+            # 5. Return new QR data
+            qr_data = {
+                "vault_id": master_config["vault_id"],
+                "token_id": token_id,
+                "token_secret": token_secret.hex(),
+                "version": 1
+            }
+            
+            self.log_access("QR_TOKEN_REGENERATED", success=True)
+            return qr_data
+            
+        except Exception as e:
+            print(f"Error regenerating QR token: {e}")
+            return None
+    
+    def has_vmk(self):
+        """
+        Check if VMK has been set up.
+        
+        Returns:
+            bool: True if master.json exists
+        """
+        master_file = self.config_path / "master.json"
+        return master_file.exists()
+
 
 
 # Example usage

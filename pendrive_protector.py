@@ -24,6 +24,7 @@ class PendriveProtector:
         self.drive_path = Path(drive_path)
         self.file_manager = file_manager
         self.crypto_manager = crypto_manager
+        self.vault_root = file_manager.vault_path  # Single source of truth for vault path
         self.virtual_browser = VirtualFileBrowser(
             file_manager.vault_path,
             crypto_manager

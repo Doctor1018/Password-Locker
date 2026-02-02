@@ -218,6 +218,92 @@ class VirtualFileBrowser:
             print(f"Error adding file: {e}")
             return False
     
+    def add_folder(self, folder_path, delete_source=True, progress_callback=None):
+        """
+        Add an entire folder to the vault as a single encrypted package.
+        The folder is first compressed into a ZIP file, then encrypted.
+        
+        Args:
+            folder_path: Path to folder
+            delete_source: Delete original folder after encryption
+            progress_callback: Optional callback(stage, message)
+        
+        Returns:
+            bool: True if successful
+        """
+        import zipfile
+        import shutil
+        import tempfile
+        
+        try:
+            folder_path = Path(folder_path)
+            folder_name = folder_path.name
+            
+            if progress_callback:
+                progress_callback("zip", f"Compressing {folder_name}...")
+            
+            # Create a temporary ZIP file
+            temp_dir = tempfile.mkdtemp()
+            zip_path = Path(temp_dir) / f"{folder_name}.zip"
+            
+            # Count files for progress
+            all_files = list(folder_path.rglob("*"))
+            files = [f for f in all_files if f.is_file()]
+            
+            # Create ZIP file
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                for i, file_path in enumerate(files):
+                    # Add to ZIP with relative path
+                    arcname = file_path.relative_to(folder_path.parent)
+                    zipf.write(file_path, arcname)
+                    
+                    if progress_callback:
+                        progress_callback("zip", f"Compressing: {file_path.name} ({i+1}/{len(files)})")
+            
+            if progress_callback:
+                progress_callback("encrypt", f"Encrypting {folder_name}.zip...")
+            
+            # Get ZIP file size
+            zip_size = zip_path.stat().st_size
+            
+            # Generate unique ID
+            file_id = str(uuid.uuid4())
+            
+            # Encrypt the ZIP file
+            encrypted_path = self.data_path / f"{file_id}.enc"
+            
+            if self.crypto_manager.encrypt_file(zip_path, encrypted_path, self.current_key, delete_source=True):
+                # Add to manifest (mark as folder package - no emoji to avoid Windows issues)
+                self.manifest.add_file(
+                    file_id=file_id,
+                    file_name=f"[FOLDER] {folder_name}.zip",  # Use text marker instead of emoji
+                    folder_path="Folders",  # Special folder for folder packages
+                    file_size=zip_size
+                )
+                
+                # Save manifest
+                self.manifest.save(self.crypto_manager, self.current_key)
+                
+                # Delete original folder if requested
+                if delete_source:
+                    if progress_callback:
+                        progress_callback("cleanup", f"Removing original folder...")
+                    shutil.rmtree(folder_path)
+                
+                # Cleanup temp directory
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                
+                print(f"✅ Successfully added folder: {folder_name}")
+                return True
+            else:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                print(f"❌ Failed to encrypt folder: {folder_name}")
+                return False
+                
+        except Exception as e:
+            print(f"Error adding folder: {e}")
+            return False
+    
     def open_file(self, file_id, temp_path):
         """
         Decrypt and open a file from the virtual file system.
@@ -276,6 +362,7 @@ class VirtualFileBrowser:
     def export_file(self, file_id, export_path):
         """
         Export (decrypt and copy) a file to PC.
+        For folder packages (ZIP), extracts the contents.
         
         Args:
             file_id: File ID
@@ -284,6 +371,8 @@ class VirtualFileBrowser:
         Returns:
             bool: True if successful
         """
+        import zipfile
+        
         try:
             # Get file info
             file_info = self.manifest.get_file_info(file_id)
@@ -293,9 +382,33 @@ class VirtualFileBrowser:
             # Encrypted file path
             encrypted_path = self.data_path / f"{file_id}.enc"
             
+            # Clean filename - remove [FOLDER] prefix if present
+            filename = file_info["name"]
+            is_folder_package = filename.startswith("[FOLDER] ")
+            if is_folder_package:
+                filename = filename.replace("[FOLDER] ", "")
+            
             # Decrypt to export location
-            final_path = Path(export_path) / file_info["name"]
-            return self.crypto_manager.decrypt_file(encrypted_path, final_path, self.current_key)
+            final_path = Path(export_path) / filename
+            
+            if self.crypto_manager.decrypt_file(encrypted_path, final_path, self.current_key):
+                # If it's a folder package ZIP, extract it
+                if is_folder_package and filename.endswith(".zip"):
+                    try:
+                        # Extract ZIP
+                        extract_dir = Path(export_path)
+                        with zipfile.ZipFile(final_path, 'r') as zipf:
+                            zipf.extractall(extract_dir)
+                        
+                        # Delete the ZIP file after extraction
+                        final_path.unlink()
+                        print(f"✅ Extracted folder to: {export_path}")
+                    except Exception as e:
+                        print(f"⚠️ ZIP extraction failed: {e}")
+                        # Keep the ZIP file if extraction fails
+                
+                return True
+            return False
             
         except Exception as e:
             print(f"Error exporting file: {e}")

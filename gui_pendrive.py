@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """
 GUI Module - Enhanced for Full Pendrive Protection Mode
 Modern user interface with setup wizard and virtual file browser.
@@ -14,6 +15,118 @@ from auth import AuthManager
 from crypto import CryptoManager
 from behavior import BehaviorAnalyzer
 from pendrive_protector import PendriveProtector
+from qr_manager import QRManager
+import threading  # For preventing GUI freeze during heavy operations
+
+
+class ProgressDialog:
+    """Windows-style progress dialog for file operations."""
+    
+    def __init__(self, parent, title="Processing...", max_value=100):
+        self.cancelled = False
+        
+        # Create toplevel window
+        self.dialog = tk.Toplevel(parent)
+        self.dialog.title(title)
+        self.dialog.geometry("450x180")
+        self.dialog.resizable(False, False)
+        self.dialog.transient(parent)
+        self.dialog.grab_set()
+        
+        # Center on screen
+        self.dialog.update_idletasks()
+        x = (self.dialog.winfo_screenwidth() - 450) // 2
+        y = (self.dialog.winfo_screenheight() - 180) // 2
+        self.dialog.geometry(f"+{x}+{y}")
+        
+        # Configure style
+        self.dialog.configure(bg="#2c3e50")
+        
+        # Title label
+        self.title_label = tk.Label(
+            self.dialog,
+            text=title,
+            font=("Arial", 11, "bold"),
+            bg="#2c3e50",
+            fg="#ecf0f1"
+        )
+        self.title_label.pack(pady=(15, 5))
+        
+        # Current file label
+        self.file_label = tk.Label(
+            self.dialog,
+            text="Preparing...",
+            font=("Arial", 9),
+            bg="#2c3e50",
+            fg="#bdc3c7",
+            wraplength=400
+        )
+        self.file_label.pack(pady=5)
+        
+        # Progress bar
+        self.progress_var = tk.DoubleVar()
+        self.progress_bar = ttk.Progressbar(
+            self.dialog,
+            variable=self.progress_var,
+            maximum=max_value,
+            length=380,
+            mode='determinate'
+        )
+        self.progress_bar.pack(pady=10)
+        
+        # Progress text (percentage and file count)
+        self.progress_text = tk.Label(
+            self.dialog,
+            text="0%",
+            font=("Arial", 10),
+            bg="#2c3e50",
+            fg="#3498db"
+        )
+        self.progress_text.pack()
+        
+        # Cancel button
+        self.cancel_btn = ttk.Button(
+            self.dialog,
+            text="Cancel",
+            command=self._cancel
+        )
+        self.cancel_btn.pack(pady=10)
+        
+        # Prevent closing via X button
+        self.dialog.protocol("WM_DELETE_WINDOW", self._cancel)
+    
+    def update(self, current, total, filename=""):
+        """Update progress display."""
+        if self.cancelled:
+            return False
+        
+        # Update progress bar
+        self.progress_var.set(current)
+        self.progress_bar.configure(maximum=total)
+        
+        # Update percentage and count
+        percentage = int((current / total) * 100) if total > 0 else 0
+        self.progress_text.configure(text=f"{percentage}% ({current}/{total} files)")
+        
+        # Update filename
+        if filename:
+            display_name = filename if len(filename) < 50 else filename[:47] + "..."
+            self.file_label.configure(text=f"📄 {display_name}")
+        
+        # Process events to update display
+        self.dialog.update()
+        return True
+    
+    def _cancel(self):
+        """Handle cancel button."""
+        self.cancelled = True
+        self.file_label.configure(text="Cancelling...")
+        self.dialog.update()
+    
+    def close(self):
+        """Close the dialog."""
+        self.dialog.grab_release()
+        self.dialog.destroy()
 
 
 class SecureVaultGUI:
@@ -30,13 +143,29 @@ class SecureVaultGUI:
         self.is_authenticated = False
         self.pendrive_mode = True  # NEW: Enable full pendrive protection
         
-        # Initialize backend modules
-        self.file_manager = FileManager()
+        # Detect USB root dynamically from executable location
+        # This ensures correct path even if drive letter changes
+        try:
+            # If running as .exe, use executable directory
+            if getattr(sys, 'frozen', False):
+                usb_root = Path(sys.executable).parent
+            else:
+                # If running as script, use script directory
+                usb_root = Path(sys.argv[0]).resolve().parent
+        except:
+            # Fallback to current working directory
+            usb_root = Path.cwd()
+        
+        print(f"[INFO] Detected USB root: {usb_root}")
+        
+        # Initialize backend modules with dynamic USB root
+        self.file_manager = FileManager(usb_root)
         self.auth_manager = AuthManager()
         self.crypto_manager = CryptoManager()
         self.behavior_analyzer = BehaviorAnalyzer()
+        self.qr_manager = QRManager()  # NEW: QR authentication
         self.pendrive_protector = PendriveProtector(
-            Path.cwd(),  # This should be the USB drive root (D:\)
+            usb_root,
             self.file_manager,
             self.crypto_manager
         )
@@ -175,6 +304,7 @@ class SecureVaultGUI:
         button_frame.pack(pady=20)
         
         def start_protection():
+            """Validate inputs and start protection in a thread."""
             password = password_entry.get()
             confirm = confirm_entry.get()
             
@@ -193,45 +323,77 @@ class SecureVaultGUI:
             # Disable button
             protect_btn.config(state=tk.DISABLED)
             
-            # Progress callback
-            def progress(current, total, message):
-                progress_label.config(text=f"[{current}/{total}] {message}")
-                self.root.update()
+            # Run the actual protection setup in a thread
+            def run_protection():
+                try:
+                    # Progress callback (thread-safe)
+                    def progress(current, total, message):
+                        self.root.after(0, lambda: progress_label.config(text=f"[{current}/{total}] {message}"))
+                    
+                    # Set up password first (old system)
+                    if self.auth_manager.set_password(password):
+                        # NEW: Set up VMK with password and get QR data
+                        VMK, qr_data = self.auth_manager.setup_vmk_with_password(password, self.crypto_manager)
+                        
+                        if VMK and qr_data:
+                            # Save QR data for later display
+                            self._qr_data = qr_data
+                            
+                            # Set current_key to VMK
+                            self.current_key = VMK
+                            
+                            # Save password hint if provided (ignore placeholder)
+                            hint = hint_entry.get().strip()
+                            print(f"[DEBUG] Hint input value: '{hint}'")
+                            if hint and hint != "e.g., My pet's name + year":
+                                # Use vault_root from pendrive_protector for consistency
+                                hint_file = self.pendrive_protector.vault_root / "config" / "hint.txt"
+                                print(f"[DEBUG] Saving hint to: {hint_file}")
+                                hint_file.parent.mkdir(parents=True, exist_ok=True)
+                                with open(hint_file, 'w', encoding='utf-8') as f:
+                                    f.write(hint)
+                                print(f"[DEBUG] ✅ Successfully saved password hint")
+                                print(f"[DEBUG] File exists after save: {hint_file.exists()}")
+                            else:
+                                print(f"[DEBUG] ⚠️ Hint not saved (empty or placeholder)")
+                            
+                            # Initialize protection
+                            results = self.pendrive_protector.setup_protection(
+                                password,
+                                encrypt_existing=encrypt_existing_var.get(),
+                                progress_callback=progress
+                            )
+                            
+                            # Show results in main thread
+                            if results["success"]:
+                                def show_success_and_qr():
+                                    messagebox.showinfo(
+                                        "Success",
+                                        f"✅ USB Drive Protected!\n\n"
+                                        f"Files found: {results['files_found']}\n"
+                                        f"Files encrypted: {results['files_encrypted']}\n\n"
+                                        f"Your drive is now secure!"
+                                    )
+                                    # Show QR code after success message
+                                    self.show_qr_code_window(qr_data)
+                                
+                                self.root.after(0, show_success_and_qr)
+                            else:
+                                errors = "\n".join(results["errors"][:3])  # Show first 3 errors
+                                self.root.after(0, lambda: messagebox.showerror("Setup Error", f"Protection setup failed:\n{errors}"))
+                                self.root.after(0, lambda: protect_btn.config(state=tk.NORMAL))
+                    else:
+                        self.root.after(0, lambda: messagebox.showerror("Error", "Failed to set password"))
+                        self.root.after(0, lambda: protect_btn.config(state=tk.NORMAL))
+                except Exception as e:
+                    print(f"[ERROR] Exception in protection thread: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    self.root.after(0, lambda: messagebox.showerror("Error", f"Protection failed: {str(e)}"))
+                    self.root.after(0, lambda: protect_btn.config(state=tk.NORMAL))
             
-            # Set up password first
-            if self.auth_manager.set_password(password):
-                # Save password hint if provided (ignore placeholder)
-                hint = hint_entry.get().strip()
-                if hint and hint != "e.g., My pet's name + year":
-                    hint_file = self.file_manager.vault_path / "config" / "hint.txt"
-                    hint_file.parent.mkdir(parents=True, exist_ok=True)
-                    with open(hint_file, 'w', encoding='utf-8') as f:
-                        f.write(hint)
-                    print(f"Saved password hint to: {hint_file}")
-                
-                # Initialize protection
-                results = self.pendrive_protector.setup_protection(
-                    password,
-                    encrypt_existing=encrypt_existing_var.get(),
-                    progress_callback=progress
-                )
-                
-                if results["success"]:
-                    messagebox.showinfo(
-                        "Success",
-                        f"✅ USB Drive Protected!\n\n"
-                        f"Files found: {results['files_found']}\n"
-                        f"Files encrypted: {results['files_encrypted']}\n\n"
-                        f"Your drive is now secure!"
-                    )
-                    self.show_login_screen()
-                else:
-                    errors = "\n".join(results["errors"][:3])  # Show first 3 errors
-                    messagebox.showerror("Setup Error", f"Protection setup failed:\n{errors}")
-                    protect_btn.config(state=tk.NORMAL)
-            else:
-                messagebox.showerror("Error", "Failed to set password")
-                protect_btn.config(state=tk.NORMAL)
+            # Start thread
+            threading.Thread(target=run_protection, daemon=True).start()
         
         protect_btn = ttk.Button(button_frame, text="🔒 Protect Drive", command=start_protection)
         protect_btn.pack(side=tk.LEFT, padx=5)
@@ -297,6 +459,114 @@ class SecureVaultGUI:
         
         ttk.Button(frame, text="Create Vault", command=setup_password).pack(pady=20)
     
+    def show_qr_code_window(self, qr_data):
+        """Display QR code for user to scan and save."""
+        qr_window = tk.Toplevel(self.root)
+        qr_window.title("📱 QR Login Code")
+        qr_window.geometry("500x650")
+        qr_window.resizable(False, False)
+        qr_window.configure(bg="#2c3e50")
+        
+        # Center window
+        qr_window.update_idletasks()
+        x = (qr_window.winfo_screenwidth() - 500) // 2
+        y = (qr_window.winfo_screenheight() - 650) // 2
+        qr_window.geometry(f"+{x}+{y}")
+        
+        # Title
+        title_frame = tk.Frame(qr_window, bg="#27ae60", height=60)
+        title_frame.pack(fill=tk.X)
+        title_frame.pack_propagate(False)
+        
+        tk.Label(
+            title_frame,
+            text="🎉 Setup Complete!",
+            font=("Arial", 18, "bold"),
+            bg="#27ae60",
+            fg="white"
+        ).pack(expand=True)
+        
+        # Content
+        content_frame = tk.Frame(qr_window, bg="#2c3e50")
+        content_frame.pack(fill=tk.BOTH, expand=True, padx=30, pady=20)
+        
+        # Instructions
+        tk.Label(
+            content_frame,
+            text="Your QR Login Code:",
+            font=("Arial", 14, "bold"),
+            bg="#2c3e50",
+            fg="white"
+        ).pack(pady=(0, 10))
+        
+        # QR Code
+        qr_img = self.qr_manager.generate_qr_for_display(qr_data, size=(300, 300))
+        qr_label = tk.Label(content_frame, image=qr_img, bg="white", bd=0)
+        qr_label.image = qr_img  # Keep reference
+        qr_label.pack(pady=10)
+        
+        # Info text
+        info_text = (
+            "📱 Scan this QR code with your phone camera\n"
+            "and save the image to your photo gallery.\n\n"
+            "🔓 You can use it to unlock your vault instantly!\n"
+            "🔑 Your password still works as backup."
+        )
+        
+        tk.Label(
+            content_frame,
+            text=info_text,
+            font=("Arial", 10),
+            bg="#2c3e50",
+            fg="#ecf0f1",
+            justify=tk.CENTER
+        ).pack(pady=10)
+        
+        # Buttons
+        button_frame = tk.Frame(content_frame, bg="#2c3e50")
+        button_frame.pack(pady=20)
+        
+        def save_qr():
+            from tkinter import filedialog
+            filepath = filedialog.asksaveasfilename(
+                defaultextension=".png",
+                filetypes=[("PNG Image", "*.png")],
+                initialfile="vault_qr_code.png"
+            )
+            if filepath:
+                if self.qr_manager.save_qr_to_file(qr_data, filepath):
+                    messagebox.showinfo("Saved", f"QR code saved to:\n{filepath}")
+        
+        def done():
+            qr_window.destroy()
+            self.show_login_screen()
+        
+        tk.Button(
+            button_frame,
+            text="💾 Save QR Image",
+            command=save_qr,
+            bg="#3498db",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=20,
+            pady=10,
+            relief=tk.FLAT,
+            cursor="hand2"
+        ).pack(side=tk.LEFT, padx=5)
+        
+        tk.Button(
+            button_frame,
+            text="✅ Done",
+            command=done,
+            bg="#27ae60",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=30,
+            pady=10,
+            relief=tk.FLAT,
+            cursor="hand2"
+        ).pack(side=tk.LEFT, padx=5)
+    
     def show_login_screen(self):
         """Show login screen."""
         self.clear_screen()
@@ -322,12 +592,18 @@ class SecureVaultGUI:
             )
             warning_label.pack(pady=5)
         
-        # Show password hint if available
-        hint_file = self.file_manager.vault_path / "config" / "hint.txt"
-        if hint_file.exists():
+        # Show password hint if available (only after failed attempts for security)
+        # Use vault_root from pendrive_protector for consistency
+        hint_file = self.pendrive_protector.vault_root / "config" / "hint.txt"
+        print(f"[DEBUG] Checking for hint file at: {hint_file}")
+        print(f"[DEBUG] Hint file exists: {hint_file.exists()}")
+        
+        # Security: Only show hint after at least 1 failed attempt
+        if failed_attempts >= 1 and hint_file.exists():
             try:
                 with open(hint_file, 'r', encoding='utf-8') as f:
                     hint = f.read().strip()
+                print(f"[DEBUG] Loaded hint: {hint}")
                 if hint:
                     # Hint container with visible border
                     hint_frame = tk.Frame(frame, bg="#2980b9", padx=2, pady=2)
@@ -353,7 +629,13 @@ class SecureVaultGUI:
                         wraplength=300
                     ).pack(pady=(8, 0))
             except Exception as e:
-                print(f"Error loading hint: {e}")
+                print(f"[DEBUG] ❌ Error loading hint: {e}")
+                import traceback
+                traceback.print_exc()
+        elif failed_attempts == 0:
+            print(f"[DEBUG] ℹ️ Hint hidden - no failed attempts yet (security)")
+        else:
+            print(f"[DEBUG] ⚠️ Hint file not found - no hint will be displayed")
         
         # Password entry
         ttk.Label(frame, text="Password:").pack(pady=(20, 5))
@@ -377,27 +659,73 @@ class SecureVaultGUI:
                     self.show_lockout_screen(remaining_mins)
                 return
             
-            # Verify password
-            if self.auth_manager.verify_password(password):
-                # Derive encryption key
-                self.current_key = self.crypto_manager.derive_key(password)
-                self.is_authenticated = True
-                
-                # Unlock virtual browser in pendrive mode
-                if self.pendrive_mode:
-                    self.pendrive_protector.virtual_browser.unlock(self.current_key)
-                
-                # Show appropriate screen
-                if self.pendrive_mode:
-                    self.show_virtual_browser_screen()
+            # NEW: Use VMK authentication if available, otherwise fall back to old method
+            if self.auth_manager.has_vmk():
+                # Unlock VMK with password
+                VMK = self.auth_manager.unlock_with_password(password, self.crypto_manager)
+                if VMK:
+                    self.current_key = VMK
+                    self.is_authenticated = True
+                    
+                    # Unlock virtual browser in pendrive mode
+                    if self.pendrive_mode:
+                        self.pendrive_protector.virtual_browser.unlock(self.current_key)
+                    
+                    # Show appropriate screen
+                    if self.pendrive_mode:
+                        self.show_virtual_browser_screen()
+                    else:
+                        self.show_file_manager_screen()
                 else:
-                    self.show_file_manager_screen()
+                    messagebox.showerror("Error", "❌ Incorrect password")
+                    password_entry.delete(0, tk.END)
             else:
-                messagebox.showerror("Error", "❌ Incorrect password")
-                password_entry.delete(0, tk.END)
+                # Fallback to old password verification (backwards compatibility)
+                if self.auth_manager.verify_password(password):
+                    # Derive encryption key
+                    self.current_key = self.crypto_manager.derive_key(password)
+                    self.is_authenticated = True
+                    
+                    # Unlock virtual browser in pendrive mode
+                    if self.pendrive_mode:
+                        self.pendrive_protector.virtual_browser.unlock(self.current_key)
+                    
+                    # Show appropriate screen
+                    if self.pendrive_mode:
+                        self.show_virtual_browser_screen()
+                    else:
+                        self.show_file_manager_screen()
+                else:
+                    messagebox.showerror("Error", "❌ Incorrect password")
+                    password_entry.delete(0, tk.END)
         
-        ttk.Button(frame, text="Unlock", command=attempt_login).pack(pady=20)
+        def scan_qr_login():
+            """Open QR scanner for passwordless login."""
+            self.show_qr_scanner()
+        
+        # Login buttons
+        button_frame = tk.Frame(frame, bg="#2c3e50")
+        button_frame.pack(pady=20)
+        
+        ttk.Button(button_frame, text="🔑 Unlock with Password", command=attempt_login).pack(pady=5)
         password_entry.bind('<Return>', lambda e: attempt_login())
+        
+        # Only show QR button if VMK is set up
+        if self.auth_manager.has_vmk():
+            ttk.Label(frame, text="─── OR ───", style="Subtitle.TLabel").pack(pady=10)
+            
+            tk.Button(
+                frame,
+                text="📱 Scan QR Code to Unlock",
+                command=scan_qr_login,
+                bg="#3498db",
+                fg="white",
+                font=("Arial", 11, "bold"),
+                padx=20,
+                pady=10,
+                relief=tk.FLAT,
+                cursor="hand2"
+            ).pack(pady=10)
     
     def show_lockout_screen(self, remaining_mins):
         """Show lockout screen."""
@@ -425,6 +753,129 @@ class SecureVaultGUI:
                 self.show_login_screen()
         
         ttk.Button(frame, text="Check Status", command=check_status).pack(pady=20)
+    
+    def show_qr_scanner(self):
+        """Show QR code scanner window with camera feed."""
+        from PIL import Image, ImageTk
+        
+        scanner_window = tk.Toplevel(self.root)
+        scanner_window.title("📷 Scan QR Code")
+        scanner_window.geometry("500x600")
+        scanner_window.resizable(False, False)
+        scanner_window.configure(bg="#2c3e50")
+        scanner_window.grab_set()  # Modal
+        
+        # Center window
+        scanner_window.update_idletasks()
+        x = (scanner_window.winfo_screenwidth() - 500) // 2
+        y = (scanner_window.winfo_screenheight() - 600) // 2
+        scanner_window.geometry(f"+{x}+{y}")
+        
+        # Title
+        title_frame = tk.Frame(scanner_window, bg="#3498db", height=60)
+        title_frame.pack(fill=tk.X)
+        title_frame.pack_propagate(False)
+        
+        tk.Label(
+            title_frame,
+            text="📱 Scan QR Code to Unlock",
+            font=("Arial", 16, "bold"),
+            bg="#3498db",
+            fg="white"
+        ).pack(expand=True)
+        
+        # Camera preview
+        camera_label = tk.Label(scanner_window, bg="#000000")
+        camera_label.pack(pady=20, padx=20)
+        
+        # Status label
+        status_label = tk.Label(
+            scanner_window,
+            text="🔍 Looking for QR code...",
+            font=("Arial", 11),
+            bg="#2c3e50",
+            fg="#ecf0f1"
+        )
+        status_label.pack(pady=10)
+        
+        # Cancel button
+        def cancel_scan():
+            nonlocal scanning
+            scanning = False
+            scanner_window.destroy()
+        
+        tk.Button(
+            scanner_window,
+            text="❌ Cancel",
+            command=cancel_scan,
+            bg="#e74c3c",
+            fg="white",
+            font=("Arial", 11, "bold"),
+            padx=30,
+            pady=10,
+            relief=tk.FLAT,
+            cursor="hand2"
+        ).pack(pady=20)
+        
+        # Start scanning in thread
+        scanning = True
+        
+        def scan_thread():
+            def on_frame(pil_img):
+                # Display frame
+                resized = pil_img.resize((460, 345), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(resized)
+                scanner_window.after(0, lambda: camera_label.config(image=photo))
+                camera_label.image = photo  # Keep reference
+            
+            def on_status(msg):
+                scanner_window.after(0, lambda: status_label.config(text=msg))
+            
+            # Scan QR code
+            qr_data = self.qr_manager.scan_qr_from_camera(
+                timeout_seconds=30,
+                on_frame=on_frame,
+                on_status=on_status
+            )
+            
+            def handle_result():
+                if not qr_data:
+                    if scanning:  # Only show if user didn't cancel
+                        messagebox.showinfo(
+                            "Timeout",
+                            "QR scan timed out.\nPlease use password to unlock."
+                        )
+                    scanner_window.destroy()
+                    return
+                
+                # Unlock with QR
+                VMK = self.auth_manager.unlock_with_qr(qr_data, self.crypto_manager)
+                scanner_window.destroy()
+                
+                if VMK:
+                    # Success!
+                    self.current_key = VMK
+                    self.is_authenticated = True
+                    
+                    # Unlock virtual browser
+                    if self.pendrive_mode:
+                        self.pendrive_protector.virtual_browser.unlock(self.current_key)
+                    
+                    # Show appropriate screen
+                    if self.pendrive_mode:
+                        self.show_virtual_browser_screen()
+                    else:
+                        self.show_file_manager_screen()
+                else:
+                    messagebox.showerror(
+                        "QR Error",
+                        "❌ Invalid QR code or wrong vault.\nPlease use the correct QR code or password."
+                    )
+                    self.show_login_screen()
+            
+            scanner_window.after(0, handle_result)
+        
+        threading.Thread(target=scan_thread, daemon=True).start()
     
     def show_virtual_browser_screen(self):
         """Show virtual file browser (pendrive mode)."""
@@ -472,6 +923,7 @@ class SecureVaultGUI:
             file_list = tk.Listbox(
                 list_frame,
                 yscrollcommand=scrollbar.set,
+                selectmode=tk.EXTENDED,  # Enable multi-select (Ctrl+Click, Shift+Click)
                 font=("Arial", 11),
                 bg="#34495e",
                 fg="#ecf0f1",
@@ -515,6 +967,15 @@ class SecureVaultGUI:
                 foreground="#ecf0f1"
             ).pack(side=tk.LEFT)
             
+            # Multi-select hint
+            ttk.Label(
+                status_frame,
+                text="💡 Tip: Ctrl+Click or Shift+Click to select multiple files",
+                background="#34495e",
+                foreground="#3498db",
+                font=("Arial", 9, "italic")
+            ).pack(side=tk.RIGHT)
+            
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load file tree: {e}")
             self.file_ids = []
@@ -523,126 +984,285 @@ class SecureVaultGUI:
         button_frame = tk.Frame(main_frame, bg="#2c3e50")
         button_frame.pack(fill=tk.X, pady=(15, 0))
         
-        def get_selected_file():
-            """Get the selected file ID."""
+        def get_selected_files():
+            """Get all selected file IDs (supports multi-select)."""
             selection = file_list.curselection()
             if not selection:
-                messagebox.showwarning("No Selection", "Please select a file first")
-                return None
+                messagebox.showwarning("No Selection", "Please select at least one file")
+                return []
             
-            idx = selection[0]
-            if idx >= len(self.file_ids):
-                return None
-            return self.file_ids[idx]
+            selected_ids = []
+            for idx in selection:
+                if idx < len(self.file_ids):
+                    selected_ids.append(self.file_ids[idx])
+            return selected_ids
         
         def open_file():
-            """Decrypt and open selected file."""
-            file_id = get_selected_file()
-            if not file_id:
+            """Decrypt and open selected file(s)."""
+            file_ids = get_selected_files()
+            if not file_ids:
                 return
             
-            # Get file info
-            file_info = self.pendrive_protector.virtual_browser.manifest.get_file_info(file_id)
-            if not file_info:
-                messagebox.showerror("Error", "File not found in vault")
-                return
+            # Limit to avoid opening too many files
+            if len(file_ids) > 10:
+                if not messagebox.askyesno("Confirm", f"Open {len(file_ids)} files? This may take a while."):
+                    return
             
-            # Decrypt to temp folder
             temp_path = self.file_manager.temp_path
             temp_path.mkdir(parents=True, exist_ok=True)
             
-            if self.pendrive_protector.virtual_browser.open_file(file_id, temp_path):
-                decrypted_file = temp_path / file_info['name']
+            success_count = 0
+            for file_id in file_ids:
+                file_info = self.pendrive_protector.virtual_browser.manifest.get_file_info(file_id)
+                if file_info and self.pendrive_protector.virtual_browser.open_file(file_id, temp_path):
+                    decrypted_file = temp_path / file_info['name']
+                    # Try to open with default application
+                    try:
+                        import subprocess
+                        subprocess.Popen(['start', '', str(decrypted_file)], shell=True)
+                    except:
+                        pass
+                    success_count += 1
+            
+            if success_count > 0:
                 messagebox.showinfo(
-                    "File Decrypted",
-                    f"✅ File decrypted to:\n{decrypted_file}\n\n"
-                    f"Open the file from the temp folder.\n"
-                    f"It will be deleted when you Lock Drive."
+                    "Files Decrypted",
+                    f"✅ {success_count}/{len(file_ids)} file(s) decrypted to:\n{temp_path}\n\n"
+                    f"Files will be deleted when you Lock Drive."
                 )
-                # Try to open with default application
-                try:
-                    import subprocess
-                    subprocess.Popen(['start', '', str(decrypted_file)], shell=True)
-                except:
-                    pass
             else:
-                messagebox.showerror("Error", "Failed to decrypt file")
+                messagebox.showerror("Error", "Failed to decrypt files")
         
         def export_file():
-            """Export (decrypt and save) selected file to chosen location."""
-            file_id = get_selected_file()
-            if not file_id:
-                return
-            
-            # Get file info
-            file_info = self.pendrive_protector.virtual_browser.manifest.get_file_info(file_id)
-            if not file_info:
-                messagebox.showerror("Error", "File not found in vault")
+            """Export (decrypt and save) selected file(s) to chosen location."""
+            file_ids = get_selected_files()
+            if not file_ids:
                 return
             
             # Ask where to save
-            export_dir = filedialog.askdirectory(title="Select folder to export file to")
-            if export_dir:
-                if self.pendrive_protector.virtual_browser.export_file(file_id, export_dir):
-                    messagebox.showinfo(
-                        "Exported",
-                        f"✅ File exported to:\n{Path(export_dir) / file_info['name']}\n\n"
-                        f"⚠️ This is an UNENCRYPTED copy!"
-                    )
-                else:
-                    messagebox.showerror("Error", "Failed to export file")
-        
-        def delete_file():
-            """Delete selected file from vault."""
-            file_id = get_selected_file()
-            if not file_id:
+            export_dir = filedialog.askdirectory(title="Select folder to export files to")
+            if not export_dir:
                 return
             
-            # Get file info
-            file_info = self.pendrive_protector.virtual_browser.manifest.get_file_info(file_id)
-            if not file_info:
-                messagebox.showerror("Error", "File not found in vault")
-                return
-            
-            # Confirm deletion
-            if messagebox.askyesno(
-                "Confirm Delete",
-                f"⚠️ PERMANENTLY delete '{file_info['name']}'?\n\n"
-                f"This cannot be undone!"
-            ):
-                if self.pendrive_protector.virtual_browser.delete_file(file_id):
-                    messagebox.showinfo("Deleted", f"✅ File deleted from vault")
-                    self.show_virtual_browser_screen()  # Refresh
-                else:
-                    messagebox.showerror("Error", "Failed to delete file")
-        
-        def add_files():
-            file_paths = filedialog.askopenfilenames(title="Select files to add to vault")
-            if file_paths:
+            # Export files (with threading for multiple files)
+            def run_export():
                 success_count = 0
                 failed_files = []
                 
-                for file_path in file_paths:
-                    try:
-                        if self.pendrive_protector.virtual_browser.add_file(file_path, "Root", delete_source=True):
+                for file_id in file_ids:
+                    file_info = self.pendrive_protector.virtual_browser.manifest.get_file_info(file_id)
+                    if file_info:
+                        if self.pendrive_protector.virtual_browser.export_file(file_id, export_dir):
                             success_count += 1
                         else:
-                            failed_files.append(Path(file_path).name)
-                    except Exception as e:
-                        failed_files.append(f"{Path(file_path).name} ({str(e)})")
+                            failed_files.append(file_info['name'])
+                    else:
+                        failed_files.append(f"Unknown (ID: {file_id})")
                 
-                # Show detailed results
+                # Show results
+                msg = f"✅ Exported {success_count}/{len(file_ids)} file(s) to:\n{export_dir}\n\n"
+                if failed_files:
+                    msg += f"\n❌ Failed:\n" + "\n".join(failed_files[:3])
+                msg += "\n\n⚠️ These are UNENCRYPTED copies!"
+                
                 if success_count > 0:
-                    msg = f"✅ Added {success_count} file(s) to vault\n"
-                    if failed_files:
-                        msg += f"\n❌ Failed: {len(failed_files)} file(s)\n" + "\n".join(failed_files[:3])
-                    messagebox.showinfo("Success", msg)
+                    self.root.after(0, lambda: messagebox.showinfo("Export Complete", msg))
+                else:
+                    self.root.after(0, lambda: messagebox.showerror("Export Failed", "Failed to export any files"))
+            
+            # Run in thread if multiple files
+            if len(file_ids) > 1:
+                threading.Thread(target=run_export, daemon=True).start()
+            else:
+                run_export()
+        
+        def delete_file():
+            """Delete selected file(s) from vault."""
+            file_ids = get_selected_files()
+            if not file_ids:
+                return
+            
+            # Get file names for confirmation
+            file_names = []
+            for file_id in file_ids:
+                file_info = self.pendrive_protector.virtual_browser.manifest.get_file_info(file_id)
+                if file_info:
+                    file_names.append(file_info['name'])
+            
+            # Confirm deletion
+            if len(file_ids) == 1:
+                msg = f"⚠️ PERMANENTLY delete '{file_names[0]}'?\n\nThis cannot be undone!"
+            else:
+                msg = f"⚠️ PERMANENTLY delete {len(file_ids)} files?\n\nFiles:\n"
+                msg += "\n".join(f"• {name}" for name in file_names[:5])
+                if len(file_names) > 5:
+                    msg += f"\n... and {len(file_names) - 5} more"
+                msg += "\n\nThis cannot be undone!"
+            
+            if messagebox.askyesno("Confirm Delete", msg):
+                success_count = 0
+                for file_id in file_ids:
+                    if self.pendrive_protector.virtual_browser.delete_file(file_id):
+                        success_count += 1
+                
+                if success_count > 0:
+                    messagebox.showinfo("Deleted", f"✅ {success_count}/{len(file_ids)} file(s) deleted from vault")
                     self.show_virtual_browser_screen()  # Refresh
                 else:
-                    msg = "❌ Failed to add any files!\n\n"
-                    if failed_files:
-                        msg += "Errors:\n" + "\n".join(failed_files[:3])
-                    messagebox.showerror("Error", msg)
+                    messagebox.showerror("Error", "Failed to delete files")
+        
+        def add_files():
+            """Select and add files to vault (runs in thread to prevent GUI freeze)."""
+            file_paths = filedialog.askopenfilenames(title="Select files to add to vault")
+            if file_paths:
+                total_files = len(file_paths)
+                
+                # Use progress dialog for multiple files
+                if total_files > 1:
+                    progress = ProgressDialog(
+                        self.root,
+                        title=f"🔐 Encrypting {total_files} Files",
+                        max_value=total_files
+                    )
+                else:
+                    progress = None
+                
+                # Run encryption in thread
+                def run_encryption():
+                    success_count = 0
+                    failed_files = []
+                    cancelled = False
+                    
+                    for i, file_path in enumerate(file_paths):
+                        # Update progress if dialog exists
+                        if progress:
+                            if not progress.update(i + 1, total_files, Path(file_path).name):
+                                cancelled = True
+                                break
+                        
+                        try:
+                            if self.pendrive_protector.virtual_browser.add_file(file_path, "Root", delete_source=True):
+                                success_count += 1
+                            else:
+                                failed_files.append(Path(file_path).name)
+                        except Exception as e:
+                            failed_files.append(f"{Path(file_path).name} ({str(e)})")
+                    
+                    # Close progress dialog
+                    if progress:
+                        progress.close()
+                    
+                    # Show detailed results (in main thread)
+                    if cancelled:
+                        msg = f"⚠️ Operation cancelled!\n\n"
+                        msg += f"Files encrypted: {success_count}\n"
+                        msg += f"Files remaining: {total_files - success_count - len(failed_files)}"
+                        self.root.after(0, lambda: messagebox.showwarning("Cancelled", msg))
+                    elif success_count > 0:
+                        msg = f"✅ Added {success_count} file(s) to vault\n"
+                        if failed_files:
+                            msg += f"\n❌ Failed: {len(failed_files)} file(s)\n" + "\n".join(failed_files[:3])
+                        self.root.after(0, lambda: messagebox.showinfo("Success", msg))
+                    else:
+                        msg = "❌ Failed to add any files!\n\n"
+                        if failed_files:
+                            msg += "Errors:\n" + "\n".join(failed_files[:3])
+                        self.root.after(0, lambda: messagebox.showerror("Error", msg))
+                    
+                    # Refresh screen
+                    self.root.after(0, self.show_virtual_browser_screen)
+                
+                # Start thread
+                threading.Thread(target=run_encryption, daemon=True).start()
+        
+        def add_folder():
+            """Add entire folder to vault as a single encrypted package."""
+            folder_path = filedialog.askdirectory(title="Select folder to add to vault")
+            if folder_path:
+                folder_path = Path(folder_path)
+                
+                # Count files first
+                all_files = list(folder_path.rglob("*"))
+                files_to_add = [f for f in all_files if f.is_file()]
+                
+                if not files_to_add:
+                    messagebox.showwarning("Empty Folder", "No files found in the selected folder")
+                    return
+                
+                # Confirm with user
+                total_size = sum(f.stat().st_size for f in files_to_add) / (1024 * 1024)
+                if not messagebox.askyesno(
+                    "Confirm Add Folder",
+                    f"📁 {folder_path.name}\n\n"
+                    f"Files: {len(files_to_add)}\n"
+                    f"Size: {total_size:.1f} MB\n\n"
+                    f"The folder will be:\n"
+                    f"1. Compressed into one ZIP file\n"
+                    f"2. Encrypted as a single package\n"
+                    f"3. Original folder DELETED\n\n"
+                    f"Continue?"
+                ):
+                    return
+                
+                # Create progress dialog (indeterminate mode for ZIP)
+                progress = ProgressDialog(
+                    self.root,
+                    title=f"🔐 Encrypting Folder: {folder_path.name}",
+                    max_value=100
+                )
+                
+                # Run folder encryption in thread
+                def run_folder_encryption():
+                    try:
+                        # Progress callback
+                        def update_progress(stage, message):
+                            if stage == "zip":
+                                progress.progress_var.set(30)
+                                progress.progress_text.configure(text="Compressing...")
+                            elif stage == "encrypt":
+                                progress.progress_var.set(70)
+                                progress.progress_text.configure(text="Encrypting...")
+                            elif stage == "cleanup":
+                                progress.progress_var.set(90)
+                                progress.progress_text.configure(text="Cleaning up...")
+                            
+                            progress.file_label.configure(text=message)
+                            progress.dialog.update()
+                        
+                        # Use new folder encryption method
+                        success = self.pendrive_protector.virtual_browser.add_folder(
+                            str(folder_path),
+                            delete_source=True,
+                            progress_callback=update_progress
+                        )
+                        
+                        # Close progress dialog
+                        progress.close()
+                        
+                        # Show results (in main thread)
+                        if success:
+                            self.root.after(0, lambda: messagebox.showinfo(
+                                "Folder Added",
+                                f"✅ Folder encrypted successfully!\n\n"
+                                f"📁 {folder_path.name}\n"
+                                f"📄 {len(files_to_add)} files compressed\n"
+                                f"📦 Stored as: {folder_path.name}.zip\n\n"
+                                f"Original folder deleted."
+                            ))
+                        else:
+                            self.root.after(0, lambda: messagebox.showerror("Error", f"Failed to encrypt folder: {folder_path.name}"))
+                        
+                        # Refresh screen
+                        self.root.after(0, self.show_virtual_browser_screen)
+                    except Exception as e:
+                        print(f"[ERROR] Exception in folder encryption thread: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        progress.close()
+                        self.root.after(0, lambda: messagebox.showerror("Error", f"Folder encryption failed: {str(e)}"))
+                
+                # Start thread
+                threading.Thread(target=run_folder_encryption, daemon=True).start()
         
         def lock_drive():
             self.file_manager.clean_temp()
@@ -665,6 +1285,7 @@ class SecureVaultGUI:
         action_btn_frame.pack(fill=tk.X)
         
         ttk.Button(action_btn_frame, text="➕ Add Files", command=add_files).pack(side=tk.LEFT, padx=5)
+        ttk.Button(action_btn_frame, text="📁 Add Folder", command=add_folder).pack(side=tk.LEFT, padx=5)
         ttk.Button(action_btn_frame, text="🔄 Refresh", command=self.show_virtual_browser_screen).pack(side=tk.LEFT, padx=5)
         ttk.Button(action_btn_frame, text="🔒 Lock Drive", command=lock_drive).pack(side=tk.LEFT, padx=5)
         

@@ -2,11 +2,11 @@
 
 
 a = Analysis(
-    ['main.py'],
+    ['gui_pendrive.py'],
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=['tkinter', 'tkinter.ttk', 'tkinter.filedialog', 'tkinter.messagebox', 'cryptography', 'cryptography.hazmat.primitives.ciphers', 'cryptography.hazmat.primitives.kdf.pbkdf2', 'auth', 'crypto', 'file_manager', 'behavior', 'gui'],
+    hiddenimports=['tkinter', 'tkinter.ttk', 'tkinter.filedialog', 'tkinter.messagebox', 'cryptography', 'cryptography.hazmat.primitives.ciphers', 'cryptography.hazmat.primitives.kdf.pbkdf2', 'auth', 'crypto', 'file_manager', 'behavior', 'pendrive_protector', 'virtual_browser'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
